@@ -4,6 +4,7 @@
 #include <Arduino.h>
 #include <iostream>
 #include <string>
+#include <functional>
 
 #if defined(CONFIG_ARDUHAL_ESP_LOG)
 #include "esp32-hal-log.h"
@@ -104,4 +105,59 @@ void BrailleDevice::init(NimBLEHIDDevice* hid)
 const BaseCompositeDeviceConfiguration* BrailleDevice::getDeviceConfig() const
 {
     return &_config;
+}
+
+void BrailleDevice::press(uint16_t buttons)
+{
+    {
+        std::lock_guard<std::mutex> lock(_mutex);
+        uint16_t current = _inputReport.data[0] | (_inputReport.data[1] << 8);
+        current |= buttons;
+        _inputReport.data[0] = current & 0xFF;
+        _inputReport.data[1] = (current >> 8) & 0xFF;
+    }
+    if (_config.getAutoReport()) {
+        sendBrailleReport();
+    }
+}
+
+void BrailleDevice::release(uint16_t buttons)
+{
+    {
+        std::lock_guard<std::mutex> lock(_mutex);
+        uint16_t current = _inputReport.data[0] | (_inputReport.data[1] << 8);
+        current &= ~buttons;
+        _inputReport.data[0] = current & 0xFF;
+        _inputReport.data[1] = (current >> 8) & 0xFF;
+    }
+    if (_config.getAutoReport()) {
+        sendBrailleReport();
+    }
+}
+
+void BrailleDevice::sendBrailleReport(bool defer)
+{
+    if(defer || _config.getAutoDefer()){
+        queueDeferredReport(std::bind(&BrailleDevice::sendBrailleReportImpl, this));
+    } else {
+        sendBrailleReportImpl();
+    }
+}
+
+void BrailleDevice::sendBrailleReportImpl()
+{
+    auto input = getInput();
+    auto parentDevice = this->getParent();
+
+    if (!input || !parentDevice)
+        return;
+
+    if(!parentDevice->isConnected())
+        return;
+
+    {
+        std::lock_guard<std::mutex> lock(_mutex);
+        input->setValue(_inputReport.data, sizeof(_inputReport.data));
+    }
+    input->notify();
 }
